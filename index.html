@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Halo Bloom</title>
+<meta name="claude:search" content="Halo Bloom is a 3D arcade game on a tiny glowing planet. Steer a comet, loop its light trail around shadow creatures to turn them into flowers, and survive growing waves.">
+<style>
+:root{color-scheme:dark;--ink:#eaf6ff;--sky:#0a0b2a;--sun:#ffd27a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--sky);color:var(--ink);font-family:Fraunces,Georgia,serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;display:block}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(14px + env(safe-area-inset-top,0px)) 20px;display:flex;justify-content:space-between;font-size:20px;pointer-events:none;text-shadow:0 0 12px #000}
+#msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;background:radial-gradient(circle,rgba(10,11,42,.35),rgba(10,11,42,.85))}
+h1{font-weight:300;font-size:clamp(48px,12vw,96px);margin:0;text-shadow:0 0 30px #6fe8ff}
+p{max-width:34em;line-height:1.5;font-size:17px}
+button{font:600 18px Fraunces,Georgia,serif;color:#1a1240;background:var(--sun);border:0;border-radius:99px;padding:14px 34px;cursor:pointer;box-shadow:0 0 30px rgba(255,210,122,.5)}
+#learn{margin-top:12px;background:transparent;color:var(--ink);border:1px solid var(--ink);box-shadow:none}
+#tip{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom,0px));max-width:480px;margin:auto;padding:4px 16px 14px;border-radius:16px;background:rgba(20,18,64,.9);text-align:center;display:none;pointer-events:none}
+#tip button{pointer-events:auto;margin:0 6px;padding:9px 20px;font-size:16px}
+#levels{position:fixed;inset:0;z-index:5;background:rgba(10,11,42,.96);display:flex;flex-direction:column;align-items:center;gap:12px;overflow:auto;padding:calc(30px + env(safe-area-inset-top,0px)) 20px 30px}
+#levels button{width:min(100%,340px);flex:none;background:#1b1a4a;color:var(--ink);box-shadow:none;border:1px solid #5a5aa0}
+#levels button:disabled{opacity:.4}
+#pause{position:fixed;right:14px;top:calc(52px + env(safe-area-inset-top,0px));padding:6px 14px;font-size:14px}
+[hidden]{display:none!important}
+#clock{margin-top:6px;font-size:16px}
+#left{min-width:0;max-width:calc(100% - 96px)}
+#lives{white-space:nowrap}
+#msg{overflow:auto;justify-content:safe center}
+@media(max-height:520px){h1{font-size:40px}p{font-size:13px;margin:6px}button{padding:8px 24px}#learn,#pick{margin-top:6px!important}}
+</style>
+<script src="https://game-cdn.poki.com/scripts/v2/poki-sdk.js"></script>
+</head>
+<body>
+<div id="hud"><div id="left"><div id="score"></div><div id="clock"></div></div><span id="lives"></span></div>
+<div id="msg">
+<h1 id="title">Halo Bloom</h1>
+<p id="text">Your comet leaves a trail of light. Draw a closed loop around the shadows to turn them into flowers. Catch several in one loop for a bigger score. Shadows that touch your trail cut it.</p>
+<button id="go">Start flying</button>
+<button id="learn">Play tutorial</button>
+<p>Steer with A and D or the arrow keys, and hold Space to boost. On touch, hold the left or right side, and use two fingers to boost.</p>
+</div>
+<button id="pick">Planets</button><button id="pause" hidden>Menu</button><div id="levels" hidden></div>
+<div id="tip"><p id="tiptext" aria-live="polite"></p><button id="skip">Skip tutorial</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,R=20,V=(x,y,z)=>new T.Vector3(x,y,z),rnd=(a,b)=>a+Math.random()*(b-a);
+const ren=new T.WebGLRenderer({antialias:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,2));ren.toneMapping=T.ACESFilmicToneMapping;ren.toneMappingExposure=1.15;
+document.body.prepend(ren.domElement);
+const scene=new T.Scene();scene.background=new T.Color(0x0a0b2a);
+const cam=new T.PerspectiveCamera(60,1,.1,600);
+function size(){ren.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.fov=cam.aspect<1?75:60;cam.updateProjectionMatrix()}
+addEventListener('resize',size);size();
+scene.add(new T.HemisphereLight(0x9fb8ff,0x2a1050,.55));
+const sun=new T.DirectionalLight(0xffc9a0,1.1);sun.position.set(40,30,20);scene.add(sun);
+
+function glowTex(){const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d'),r=g.createRadialGradient(64,64,0,64,64,64);
+r.addColorStop(0,'rgba(255,255,255,1)');r.addColorStop(.25,'rgba(255,255,255,.45)');r.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=r;g.fillRect(0,0,128,128);return new T.CanvasTexture(c)}
+const GT=glowTex();
+function glow(color,s,o=1){const m=new T.Sprite(new T.SpriteMaterial({map:GT,color,opacity:o,transparent:true,blending:T.AdditiveBlending,depthWrite:false}));m.scale.set(s,s,1);return m}
+
+// planet
+const noise=v=>Math.sin(v.x*.41+1)*Math.sin(v.y*.37+2)+Math.sin(v.z*.53)*Math.sin(v.x*.29+v.y*.31);
+const pg=new T.IcosahedronGeometry(R-.6,24).toNonIndexed(),pos=pg.attributes.position,cols=[];
+const low=new T.Color(0x1d2a6b),mid=new T.Color(0x23877f),high=new T.Color(0x8a5bb5);
+for(let i=0;i<pos.count;i++){const v=V().fromBufferAttribute(pos,i),n=noise(v);v.multiplyScalar(1+n*.012+Math.sin(v.x*1.7)*Math.sin(v.y*1.9)*Math.sin(v.z*1.5)*.008);pos.setXYZ(i,v.x,v.y,v.z)}
+for(let i=0;i<pos.count;i+=3){const v=V().fromBufferAttribute(pos,i),n=noise(v),c=n<0?low.clone().lerp(mid,n+1):mid.clone().lerp(high,Math.min(n,1));
+c.offsetHSL(0,0,rnd(-.025,.025));for(let k=0;k<3;k++)cols.push(c.r,c.g,c.b)}
+pg.setAttribute('color',new T.Float32BufferAttribute(cols,3));pg.computeVertexNormals();
+scene.add(new T.Mesh(pg,new T.MeshStandardMaterial({vertexColors:true,flatShading:true,roughness:.85,metalness:.1})));
+scene.add(new T.Mesh(new T.SphereGeometry(R*1.13,64,64),new T.ShaderMaterial({transparent:true,side:T.BackSide,blending:T.AdditiveBlending,depthWrite:false,
+uniforms:{u:{value:new T.Color(0x4da6ff)}},
+vertexShader:'varying vec3 n,e;void main(){vec4 m=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);e=normalize(-m.xyz);gl_Position=projectionMatrix*m;}',
+fragmentShader:'uniform vec3 u;varying vec3 n,e;void main(){float f=pow(clamp(-dot(n,e)*2.1,0.,1.),2.5);gl_FragColor=vec4(u,f*.4);}'})));
+const sp=[];for(let i=0;i<1800;i++){const v=V(rnd(-1,1),rnd(-1,1),rnd(-1,1)).normalize().multiplyScalar(rnd(150,300));sp.push(v.x,v.y,v.z)}
+const sg=new T.BufferGeometry();sg.setAttribute('position',new T.Float32BufferAttribute(sp,3));
+scene.add(new T.Points(sg,new T.PointsMaterial({size:1.6,map:GT,transparent:true,depthWrite:false,blending:T.AdditiveBlending})));
+const up=V(0,1,0);
+function place(o,n,h){o.position.copy(n).multiplyScalar(R+h);o.quaternion.setFromUnitVectors(up,n)}
+const randN=()=>V(rnd(-1,1),rnd(-1,1),rnd(-1,1)).normalize();
+const cg=new T.ConeGeometry(.3,1.6,5);
+for(let i=0;i<90;i++){const c=[0x5ff5e0,0xb78bff,0x66a8ff][i%3],m=new T.Mesh(cg,new T.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.45,flatShading:true}));
+place(m,randN(),.2);m.scale.setScalar(rnd(.35,1));m.rotateZ(rnd(-.3,.3));scene.add(m)}
+
+// scenery and lighting
+ren.shadowMap.enabled=true;ren.shadowMap.type=T.PCFSoftShadowMap;ren.toneMappingExposure=.9;
+sun.castShadow=true;sun.intensity=.9;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.001;
+Object.assign(sun.shadow.camera,{left:-25,right:25,top:25,bottom:-25,near:5,far:90});
+const rim=new T.DirectionalLight(0x4fd8ff,.25);rim.position.set(-30,-10,-25);scene.add(rim);
+for(const o of scene.children){if(o.geometry===pg)o.receiveShadow=true;if(o.geometry===cg){o.castShadow=true;o.add(glow(o.material.color,1.8,.3))}}
+scene.add(new T.Mesh(new T.SphereGeometry(350,48,32),new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms:{a1:{value:new T.Color(.25,.07,.35)},a2:{value:new T.Color(.03,.22,.32)}},
+vertexShader:'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+fragmentShader:`uniform vec3 a1,a2;varying vec3 d;
+float h(vec3 p){return fract(sin(dot(p,vec3(17.1,31.7,47.3)))*4375.85);}
+float n(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1)),f.x),f.y),f.z);}
+float fb(vec3 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n(p);p*=2.1;a*=.5;}return s;}
+void main(){float a=fb(d*3.),b=fb(d*5.+9.);vec3 c=vec3(.015,.018,.07)+a1*pow(a,3.)*1.6+a2*pow(b,4.)*2.;gl_FragColor=vec4(c,1.);}`})));
+const tuft=new T.InstancedMesh(new T.ConeGeometry(.09,.55,4),new T.MeshStandardMaterial({flatShading:true,emissive:0x0c3a36}),2200),dm=new T.Object3D();
+for(let i=0;i<2200;i++){place(dm,randN(),-.1);dm.scale.setScalar(rnd(.4,1.2));dm.updateMatrix();tuft.setMatrixAt(i,dm.matrix);tuft.setColorAt(i,new T.Color().setHSL(rnd(.42,.78),.6,rnd(.35,.65)))}
+tuft.frustumCulled=false;tuft.receiveShadow=true;scene.add(tuft);
+const fp=[];for(let i=0;i<350;i++){const v=randN().multiplyScalar(R+rnd(.6,3.5));fp.push(v.x,v.y,v.z)}
+const fg=new T.BufferGeometry();fg.setAttribute('position',new T.Float32BufferAttribute(fp,3));
+const flies=new T.Points(fg,new T.PointsMaterial({color:0xaaffd8,size:.35,map:GT,transparent:true,depthWrite:false,blending:T.AdditiveBlending}));scene.add(flies);
+const moon=new T.Mesh(new T.IcosahedronGeometry(3,3),new T.MeshStandardMaterial({color:0xcfc4ff,emissive:0x2a2458,flatShading:true}));moon.add(glow(0x9d8cff,14,.35));scene.add(moon);
+// planets: name, ground low, mid, high, sky glow, nebula, crystals
+const PL=[['Verdant',0x172257,0x1c6b62,0x6d478f,0x4da6ff,0x40125a,0x5ff5e0],
+['Ember',0x2a0f14,0x7a2e22,0xa8702e,0xff6a3d,0x5a1408,0xffb04a],
+['Frost',0x1b3050,0x46718f,0x93a9bd,0x9fe8ff,0x0c3a60,0xc4f4ff],
+['Sakura',0x2c1436,0x7d3560,0x3f7a58,0xff8fc8,0x581040,0xffa6d8],
+['Void',0x08080f,0x23204a,0x55307a,0x9a5cff,0x14305a,0xc9ff5a]];
+const base=pos.array.slice(),atm=scene.children.find(o=>o.material&&o.material.uniforms&&o.material.uniforms.u),sky=scene.children.find(o=>o.material&&o.material.uniforms&&o.material.uniforms.a1);
+function setPlanet(l){const[,a,b,c,s,neb,cr]=PL[l],A=new T.Color(a),B=new T.Color(b),C=new T.Color(c),col=pg.attributes.color,v=V(),q=V(),k=1+l*.22;
+const nz=()=>noise(q.copy(v).multiplyScalar(k).addScalar(l*7));
+for(let i=0;i<pos.count;i++){v.fromArray(base,i*3).setLength(R-.6);v.multiplyScalar(1+nz()*.012);pos.setXYZ(i,v.x,v.y,v.z)}
+for(let i=0;i<pos.count;i+=3){v.fromBufferAttribute(pos,i);const n=nz(),m=n<0?A.clone().lerp(B,Math.max(n+1,0)):B.clone().lerp(C,Math.min(n,1));m.offsetHSL(0,0,rnd(-.02,.02));for(let j=0;j<3;j++)col.setXYZ(i+j,m.r,m.g,m.b)}
+pos.needsUpdate=col.needsUpdate=true;atm.material.uniforms.u.value.set(s);sky.material.uniforms.a1.value.set(neb);sky.material.uniforms.a2.value.set(a).multiplyScalar(1.4);
+for(const o of scene.children)if(o.geometry===cg){o.material.color.set(cr);o.material.emissive.set(cr);o.children[0].material.color.set(cr)}
+for(let i=0;i<tuft.count;i++)tuft.setColorAt(i,B.clone().lerp(new T.Color(cr),rnd(0,.7)));tuft.instanceColor.needsUpdate=true}
+function render(dt){flies.rotation.y=time*.04;flies.rotation.x=Math.sin(time*.1)*.1;
+moon.position.set(Math.cos(time*.05)*55,18,Math.sin(time*.05)*55);moon.rotation.y=time*.1;
+sun.position.copy(p).multiplyScalar(45).addScaledVector(f,-18).addScaledVector(V().crossVectors(p,f),22);
+ren.render(scene,cam)}
+
+// comet
+const comet=new T.Group();
+comet.add(new T.Mesh(new T.IcosahedronGeometry(.45,1),new T.MeshBasicMaterial({color:0xfff3d0})),glow(0xffd27a,3.6),glow(0xff8a5c,6,.35));
+const light=new T.PointLight(0xffc070,2,14);comet.add(light);scene.add(comet);
+
+// trail
+const MAX=100,tg=new T.BufferGeometry(),tp=new Float32Array(MAX*6),tc=new Float32Array(MAX*6),idx=[];
+for(let i=0;i<MAX-1;i++){const a=i*2;idx.push(a,a+1,a+2,a+1,a+3,a+2)}
+tg.setAttribute('position',new T.BufferAttribute(tp,3));tg.setAttribute('color',new T.BufferAttribute(tc,3));tg.setIndex(idx);
+const ribbon=new T.Mesh(tg,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,blending:T.AdditiveBlending,depthWrite:false}));
+ribbon.frustumCulled=false;scene.add(ribbon);
+function drawTrail(){const n=trail.length;for(let i=0;i<n;i++){const a=trail[i],b=trail[Math.min(i+1,n-1)],c=trail[Math.max(i-1,0)],
+s=b.clone().sub(c).cross(a).normalize().multiplyScalar(.1+.3*i/n),m=a.clone().multiplyScalar(R+.55),k=.15+.85*i/n;
+tp.set([m.x+s.x,m.y+s.y,m.z+s.z,m.x-s.x,m.y-s.y,m.z-s.z],i*6);
+tc.set([k,k*.75,k*.45,k*.3,k*.8,k],i*6)}
+tg.setDrawRange(0,Math.max(0,n-1)*6);tg.attributes.position.needsUpdate=tg.attributes.color.needsUpdate=true}
+
+// shadows, flowers, sparks
+const bodyG=new T.OctahedronGeometry(.75,0),bodyM=new T.MeshStandardMaterial({color:0x14051f,emissive:0x3a0838,flatShading:true,roughness:.3});
+let lvl=0,keep=false,took=0;
+const count=()=>3+Math.floor(wave/2)+lvl;
+let foes=[],sparks=[],flowers=[],trail=[],p=V(0,0,1),f=V(0,1,0),score,lives,wave,safe,on=false,time=0;
+function spawn(){let n;do n=randN();while(n.angleTo(p)<1);
+const g=new T.Group(),b=new T.Mesh(bodyG,bodyM);b.castShadow=true;g.add(glow(0xff2f7e,3.4,.6),b);
+for(const x of[-.25,.25]){const e=glow(0xffe0f0,.55);e.position.set(x,.2,.7);g.add(e)}
+scene.add(g);foes.push({g,b,n,ph:rnd(0,9),speed:rnd(.8,1.4)+wave*.08+lvl*.2})}
+function burst(n,color){for(let i=0;i<22;i++){const s=glow(color,rnd(.4,1.1));s.position.copy(n).multiplyScalar(R+1);scene.add(s);
+sparks.push({s,v:randN().multiplyScalar(rnd(3,9)).addScaledVector(n,5),t:1})}}
+function bloom(n){const g=new T.Group(),c=new T.Color().setHSL(rnd(0,1),.8,.7),m=new T.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.5});
+for(let i=0;i<6;i++){const q=new T.Mesh(new T.SphereGeometry(.4,8,6),m),a=i*Math.PI/3;q.scale.set(1,.25,.55);q.position.set(Math.cos(a)*.45,.3,-Math.sin(a)*.45);q.rotation.y=a;g.add(q)}
+const h=glow(c,2.5,.5);h.position.y=.5;g.add(h);place(g,n,0);g.scale.setScalar(.01);scene.add(g);flowers.push(g);
+if(flowers.length>60)scene.remove(flowers.shift())}
+let ac;
+function note(freq,dur=.35,type='sine'){if(!ac)return;const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=freq;
+g.gain.setValueAtTime(.12,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+dur);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+dur)}
+
+function capture(loop){const c=loop.reduce((a,v)=>a.add(v),V()).normalize();
+const x=V().crossVectors(c,Math.abs(c.y)<.9?up:V(1,0,0)).normalize(),y=V().crossVectors(c,x);
+const flat=v=>{const d=v.dot(c);return[v.dot(x)/d,v.dot(y)/d]},poly=loop.map(flat);let got=0;
+foes=foes.filter(e=>{if(e.n.dot(c)<.5)return true;const[a,b]=flat(e.n);let inside=false;
+for(let i=0,j=poly.length-1;i<poly.length;j=i++){const[xi,yi]=poly[i],[xj,yj]=poly[j];if((yi>b)!==(yj>b)&&a<(xj-xi)*(b-yi)/(yj-yi)+xi)inside=!inside}
+if(!inside)return true;got++;scene.remove(e.g);bloom(e.n);burst(e.n,0x8affe8);note(440*Math.pow(1.26,got),.6);return false});
+if(got){score+=100*got*got;trail=[];hud();if(tut===3)setTut(4)}}
+let best=0;try{best=+localStorage.getItem('halo')||0}catch(e){}
+function glowName(l){const c='#'+PL[l][4].toString(16).padStart(6,'0');return `<span style="color:${c};text-shadow:0 0 6px ${c},0 0 18px ${c}">${PL[l][0]}</span>`}
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const limits=l=>[240+l*30,360+l*45,480+l*60];
+const stars=n=>'★'.repeat(n)+'☆'.repeat(3-n);
+const rate=(l,t)=>3-limits(l).filter(x=>t>x).length;
+function tick(){const i=limits(lvl).findIndex(x=>took<=x);document.getElementById('clock').textContent=tut?'':fmt(took)+(i<0?', '+stars(0):', '+stars(3-i)+' until '+fmt(limits(lvl)[i]))}
+function hud(){document.getElementById('score').innerHTML=`${glowName(lvl)}, wave ${wave} of 10, score ${score}`;document.getElementById('lives').textContent='✦'.repeat(lives)}
+const msg=document.getElementById('msg');
+function start(){foes.forEach(e=>scene.remove(e.g));flowers.forEach(e=>scene.remove(e));foes=[];flowers=[];trail=[];
+tut=0;tip.style.display='none';score=0;lives=3;wave=1;safe=2;keep=false;setPlanet(lvl);for(let i=0;i<count();i++)spawn();hud();took=0;msg.style.display='none';on=true;pause.hidden=false;
+try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}}
+document.getElementById('go').onclick=e=>{e.target.blur();if(keep){const s=score;start();score=s;hud()}else start()};
+function cleared(){on=false;const st=rate(lvl,took),L3=limits(lvl);sv.stars=sv.stars||[];sv.stars[lvl]=Math.max(sv.stars[lvl]||0,st);const done=lvl===PL.length-1,name=glowName(lvl);lvl=done?0:lvl+1;keep=!done;pause.hidden=true;sv.done[done?4:lvl-1]=1;sv.open=Math.max(sv.open,done?4:lvl);sv.run=done?null:{lvl,wave:1,score,lives:3,t:0};store();
+document.getElementById('title').innerHTML=done?'All planets bloom':name+' blooms';
+document.getElementById('text').innerHTML=done?`You cleared all five planets with ${score} points.`:`10 waves cleared. Score ${score}. Next is ${glowName(lvl)}, with faster shadows. Your stars refill.`;
+document.getElementById('go').textContent=done?'Fly again':'Fly to '+PL[lvl][0];msg.style.display='flex';note(1320,1.2);document.getElementById('text').innerHTML+=`<br><br>Time ${fmt(took)}: ${stars(st)}<br>3 stars by ${fmt(L3[0])}, 2 by ${fmt(L3[1])}, 1 by ${fmt(L3[2])}.`}
+const tip=document.getElementById('tip'),TOUCH=matchMedia('(pointer:coarse)').matches;
+let tut=0,tl=0,tr=0,tb=0,held=0;
+function setTut(n){tut=n;note(660+n*110,.4);
+document.getElementById('tiptext').textContent=['Step 1 of 4: steer both ways. '+(TOUCH?'Hold the left side of the screen, then the right.':'Hold A or left arrow, then D or right arrow.'),
+'Step 2 of 4: boost. '+(TOUCH?'Hold two fingers on the screen.':'Hold Space.'),
+'Step 3 of 4: trap the shadow. '+(TOUCH?'Hold one side':'Hold a turn key')+' and don’t let go until your trail closes a circle around it.',
+'Step 4 of 4: you did it. In the real game shadows chase you. Touching one costs a star, and one touching your trail cuts it. Loop several at once for big points.'][n-1];
+document.getElementById('skip').textContent=n===4?'Start the real game':'Skip tutorial'}
+document.getElementById('learn').onclick=e=>{e.target.blur();start();foes.forEach(x=>scene.remove(x.g));foes=[];tl=tr=tb=held=0;tip.style.display='block';setTut(1)};
+document.getElementById('skip').onclick=e=>{e.target.blur();start()};
+function lesson(dt,turn,boost){
+if(tut===1){if(turn>0)tl+=dt;if(turn<0)tr+=dt;if(tl>.6&&tr>.6)setTut(2)}
+else if(tut===2){if(boost)tb+=dt;if(tb>1){spawn();held=0;setTut(3)}}
+else if(tut===3&&foes[0]){if(!turn||turn!==held){foes[0].n.copy(p).addScaledVector(V().crossVectors(p,f),(turn||1)*3/R).normalize();trail=[]}held=turn}}
+function over(){on=false;sv.run=null;store();pause.hidden=true;best=Math.max(best,score);try{localStorage.setItem('halo',best)}catch(e){}
+document.getElementById('title').textContent='Night falls';document.getElementById('text').textContent=`You scored ${score} and reached wave ${wave}. Your best is ${best}.`;
+document.getElementById('go').textContent='Fly again';msg.style.display='flex'}
+// saving and planet select
+const $=id=>document.getElementById(id),pause=$('pause'),levels=$('levels'),go=$('go'),pick=$('pick');
+msg.insertBefore(pick,$('learn').nextSibling);pick.style.cssText='margin-top:12px';
+let sv={open:0,done:[],run:null};try{Object.assign(sv,JSON.parse(localStorage.getItem('halo-save'))||{})}catch(e){}
+function store(){try{localStorage.setItem('halo-save',JSON.stringify(sv))}catch(e){}}
+function mark(){if(!tut){sv.run={lvl,wave,score,lives,t:took};store()}}
+function resume(r){lvl=r.lvl;start();wave=r.wave;score=r.score;lives=r.lives;took=r.t||0;foes.forEach(e=>scene.remove(e.g));foes=[];for(let i=0;i<count();i++)spawn();hud();mark()}
+function label(){go.textContent=sv.run?`Continue ${PL[sv.run.lvl][0]}, wave ${sv.run.wave}`:'Start flying'}
+const G=go.onclick,L=$('learn').onclick;
+go.onclick=e=>{if(!keep&&sv.run){go.blur();resume(sv.run)}else{const k=keep;G(e);if(k)mark();else mark()}};
+$('learn').onclick=e=>{const r=sv.run;L(e);sv.run=r;store()};
+$('skip').onclick=e=>{e.target.blur();sv.run?resume(sv.run):(start(),mark())};
+pause.onclick=()=>{mark();pause.blur();on=false;keep=false;tip.style.display='none';$('title').textContent='Halo Bloom';$('text').textContent='Progress saved. Continuing restarts the current wave.';label();msg.style.display='flex'};
+pick.onclick=()=>{levels.innerHTML='<h2>Planets</h2><p>Picking a planet starts a new run on it.</p>';
+PL.forEach((q,i)=>{const b=document.createElement('button');b.innerHTML=glowName(i)+(sv.done[i]?' '+stars(sv.stars&&sv.stars[i]||0):i>sv.open?' (locked)':'');b.disabled=i>sv.open;b.onclick=()=>{levels.hidden=true;lvl=i;start();mark()};levels.appendChild(b)});
+const x=document.createElement('button');x.textContent='Back';x.onclick=()=>{levels.hidden=true};levels.appendChild(x);levels.hidden=false};
+addEventListener('pagehide',()=>{if(on)mark()});document.addEventListener('visibilitychange',()=>{if(on&&document.hidden)mark()});
+label();
+const keys={},touch=new Map();
+addEventListener('keydown',e=>{keys[e.code]=1});addEventListener('keyup',e=>{keys[e.code]=0});
+ren.domElement.addEventListener('pointerdown',e=>touch.set(e.pointerId,e.clientX));
+for(const n of['pointerup','pointercancel'])addEventListener(n,e=>touch.delete(e.pointerId));
+addEventListener('blur',()=>{touch.clear();for(const k in keys)keys[k]=0});
+
+const clock=new T.Clock();
+function step(dt){
+let turn=(keys.KeyA||keys.ArrowLeft?1:0)-(keys.KeyD||keys.ArrowRight?1:0),boost=keys.Space;
+if(touch.size>1)boost=true;else for(const x of touch.values())turn=x<innerWidth/2?1:-1;
+f.applyAxisAngle(p,turn*2.7*dt);
+const axis=V().crossVectors(p,f).normalize(),a=(boost?13:8)*dt/R;p.applyAxisAngle(axis,a).normalize();f.applyAxisAngle(axis,a);
+f.addScaledVector(p,-f.dot(p)).normalize();
+if(!on)return;
+safe-=dt;if(!tut)took+=dt;tick();
+if(tut)lesson(dt,turn,boost);
+if(!trail.length||trail[trail.length-1].distanceTo(p)*R>.35){trail.push(p.clone());if(trail.length>MAX)trail.shift();
+for(let i=0;i<trail.length-12;i++)if(trail[i].distanceTo(p)*R<.9){capture(trail.slice(i));break}}
+for(const e of foes){const to=p.clone().addScaledVector(e.n,-p.dot(e.n)).normalize();
+to.applyAxisAngle(e.n,Math.sin(time*1.3+e.ph)*1.2);e.n.addScaledVector(to,(tut?0:e.speed)*dt/R).normalize();
+for(let i=trail.length-9;i>=0;i--)if(trail[i].distanceTo(e.n)*R<.7){trail.splice(0,i+1);note(120,.2,'square');break}
+if(!tut&&safe<0&&e.n.distanceTo(p)*R<1.1){lives--;safe=2;trail=[];burst(p,0xff4f8a);note(70,.7,'sawtooth');hud();mark();if(!lives)over()}}
+if(on&&!tut&&!foes.length){if(wave>=10)cleared();else{wave++;safe=1.5;for(let i=0;i<count();i++)spawn();hud();note(880,.9);mark()}}
+}
+function loop(){requestAnimationFrame(loop);const dt=Math.min(clock.getDelta(),.05);time+=dt;step(dt);
+place(comet,p,.8);comet.visible=!(on&&safe>0&&Math.sin(time*25)>0);
+for(const e of foes){place(e.g,e.n,1+Math.sin(time*3+e.ph)*.25);
+const d=p.clone().addScaledVector(e.n,-p.dot(e.n)).applyQuaternion(e.g.quaternion.clone().invert());e.g.rotateY(Math.atan2(d.x,d.z));e.b.rotation.y=time*2}
+for(const g of flowers)g.scale.lerp(V(1,1,1),.06);
+sparks=sparks.filter(s=>{s.t-=dt;s.s.position.addScaledVector(s.v,dt);s.v.multiplyScalar(.95);s.s.material.opacity=Math.max(s.t,0);
+if(s.t>0)return true;scene.remove(s.s);s.s.material.dispose();return false});
+drawTrail();
+cam.position.copy(p).multiplyScalar(R+17).addScaledVector(f,-11);cam.up.copy(f);cam.lookAt(p.clone().multiplyScalar(R).addScaledVector(f,3));
+render(dt)}
+loop();
+</script>
+<script>
+// Poki integration
+(()=>{const P=window.PokiSDK;
+addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();if(e.code==='Escape'&&on)pause.click()});
+addEventListener('wheel',e=>e.preventDefault(),{passive:false});
+if(!P)return;
+const run=()=>{P.gameLoadingFinished();let was=false;
+(function watch(){if(on!==was){was=on;on?P.gameplayStart():P.gameplayStop()}requestAnimationFrame(watch)})();
+const play=go.onclick;let busy=false;
+go.onclick=e=>{if(busy)return;busy=true;const done=()=>{busy=false;go.disabled=pick.disabled=false;$('learn').disabled=false;if(ac)ac.resume();play(e)};
+go.disabled=pick.disabled=$('learn').disabled=true;
+P.commercialBreak(()=>{if(ac)ac.suspend()}).then(done,done)}};
+P.init().then(run,run)})();
+</script>
+</body>
+</html>
